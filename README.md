@@ -78,3 +78,46 @@ This repo includes a [dev container](.devcontainer/devcontainer.json) with Pytho
 On first start the container installs uv and creates `.venv` (running `uv sync` once a `pyproject.toml` exists). Add dependencies with `uv add <package>` and run code with `uv run`. Run `claude` in the terminal (or open the Claude Code panel) and sign in.
 
 Lint and format with `uvx ruff check audit.py` and `uvx ruff format audit.py`.
+
+## Fixing alerts (recommended process)
+
+This is optional and a draft, to be revised as more repos are updated. The goal is that most fixes are just merging Dependabot's PRs, with manual work only for the unusual cases.
+
+### One-time setup per repo
+
+1. **Add CI that runs the code.** At minimum, install from the lock file (`uv sync --locked`, `npm ci`) and import or build the project. Add a short smoke test where you can. A green check that runs nothing proves nothing.
+2. **Group Dependabot's security PRs** with a `.github/dependabot.yml`, so a stale repo gets one PR per ecosystem instead of many conflicting ones:
+   ```yaml
+   version: 2
+   updates:
+     - package-ecosystem: uv
+       directory: /
+       schedule:
+         interval: weekly
+       open-pull-requests-limit: 0  # security updates only, no routine version bumps
+       groups:
+         security:
+           applies-to: security-updates
+           patterns: ["*"]
+   ```
+3. **Add any secrets CI needs as Dependabot secrets** (Settings → Secrets and variables → Dependabot). Workflows on Dependabot PRs can't see the repo's normal Actions secrets, or keep CI from calling live APIs.
+4. **Optional: auto-merge.** Make the CI check required on the default branch and enable auto-merge on Dependabot PRs, so patch and minor updates merge on their own once CI passes.
+
+### Routine
+
+- **Merge Dependabot PRs when CI passes.** Review major-version bumps before merging.
+- **Rerun the audit** after merging. Alerts only close once the fix is on the default branch.
+
+### When Dependabot can't fix it
+
+The audit flags these cases: a failed Dependabot run (`✗` in `Last run`), a Dependabot PR open more than 30 days, or alerts that stay open.
+
+- **Refresh the lock file yourself:** `uv lock --upgrade`, then `uv sync`. This stays within the ranges in `pyproject.toml`. Dependabot closes its own PRs once the default branch has the same or newer versions; if it's slow, close them with an `@dependabot close` comment.
+- **Direct dependency capped by its range:** raise the floor with `uv add 'pkg>=X'` and lock again.
+- **Transitive dependency held back:** don't add it to `[project] dependencies`, since your code doesn't use it directly. Set a floor without making it a dependency, and remove it once the parent package catches up:
+  ```toml
+  [tool.uv]
+  constraint-dependencies = ["pkg>=X"]
+  ```
+- **Check before pushing:** `uv export --frozen --no-hashes -o /tmp/req.txt && uvx pip-audit -r /tmp/req.txt --no-deps --disable-pip` (or `npm audit`). pip-audit uses a different advisory database from Dependabot, so the audit after pushing is the real check.
+- **Forks:** syncing with upstream usually beats merging Dependabot PRs, since commits of your own turn future syncs into merges.
